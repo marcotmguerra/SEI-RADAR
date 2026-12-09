@@ -16,6 +16,7 @@ const CHAVE_MARCADORES_DISPONIVEIS = 'sei_monitor_marcadores_disponiveis';
 const CHAVE_ANDAMENTOS = 'sei_monitor_andamentos';
 const CHAVE_FILTROS_UI = 'sei_monitor_filtros_ui';
 const CHAVE_ALERTA_DESCONEXAO = 'sei_monitor_alerta_desconexao';
+const CHAVE_LINKS_NOTIFICACOES = 'sei_links_notificacoes';
 
 /** Tempo após o qual um andamento em cache é considerado velho */
 export const VALIDADE_ANDAMENTO_MS = 6 * 60 * 60 * 1000;
@@ -33,8 +34,12 @@ export const VALIDADE_ERRO_MS = 2 * 60 * 1000;
 /** Teto de andamentos guardados; os mais antigos são descartados */
 const LIMITE_ANDAMENTOS = 500;
 
+/** Teto de links de notificação guardados na sessão */
+const LIMITE_LINKS_NOTIFICACOES = 50;
+
 // Fallback em memória para ambiente de testes ou desenvolvimento fora do Chrome
 const memoriaLocal = new Map<string, any>();
+const memoriaSessao = new Map<string, any>();
 
 const obterArmazenamento = (): {
   get: (chave: string) => Promise<any>;
@@ -68,6 +73,30 @@ const obterArmazenamento = (): {
     get: async (chave: string) => memoriaLocal.get(chave),
     set: async (chave: string, valor: any) => {
       memoriaLocal.set(chave, valor);
+    },
+  };
+};
+
+const obterArmazenamentoSessao = (): {
+  get: (chave: string) => Promise<any>;
+  set: (chave: string, valor: any) => Promise<void>;
+} => {
+  if (typeof chrome !== 'undefined' && chrome.storage?.session) {
+    return {
+      get: async (chave: string) => {
+        const resultado = await chrome.storage.session.get(chave);
+        return resultado[chave];
+      },
+      set: async (chave: string, valor: any) => {
+        await chrome.storage.session.set({ [chave]: valor });
+      },
+    };
+  }
+
+  return {
+    get: async (chave: string) => memoriaSessao.get(chave),
+    set: async (chave: string, valor: any) => {
+      memoriaSessao.set(chave, valor);
     },
   };
 };
@@ -315,4 +344,43 @@ export const salvarUltimoAlertaDesconexao = async (
 export const limparUltimoAlertaDesconexao = async (): Promise<void> => {
   const arm = obterArmazenamento();
   await arm.set(CHAVE_ALERTA_DESCONEXAO, null);
+};
+
+export const salvarLinkNotificacao = async (id: string, url: string): Promise<void> => {
+  if (!id || !url) return;
+  const arm = obterArmazenamentoSessao();
+  const dados = await arm.get(CHAVE_LINKS_NOTIFICACOES);
+  const mapa: Record<string, string> =
+    dados && typeof dados === 'object' ? { ...dados } : {};
+
+  // Reinsere no fim para manter a ordem dos mais recentes na poda
+  delete mapa[id];
+  mapa[id] = url;
+
+  const entradas = Object.entries(mapa);
+  const podado =
+    entradas.length > LIMITE_LINKS_NOTIFICACOES
+      ? Object.fromEntries(entradas.slice(entradas.length - LIMITE_LINKS_NOTIFICACOES))
+      : mapa;
+
+  await arm.set(CHAVE_LINKS_NOTIFICACOES, podado);
+};
+
+export const obterLinkNotificacao = async (id: string): Promise<string | undefined> => {
+  if (!id) return undefined;
+  const arm = obterArmazenamentoSessao();
+  const dados = await arm.get(CHAVE_LINKS_NOTIFICACOES);
+  if (!dados || typeof dados !== 'object') return undefined;
+  const valor = (dados as Record<string, unknown>)[id];
+  return typeof valor === 'string' ? valor : undefined;
+};
+
+export const removerLinkNotificacao = async (id: string): Promise<void> => {
+  if (!id) return;
+  const arm = obterArmazenamentoSessao();
+  const dados = await arm.get(CHAVE_LINKS_NOTIFICACOES);
+  if (!dados || typeof dados !== 'object' || !(id in dados)) return;
+  const mapa: Record<string, string> = { ...(dados as Record<string, string>) };
+  delete mapa[id];
+  await arm.set(CHAVE_LINKS_NOTIFICACOES, mapa);
 };

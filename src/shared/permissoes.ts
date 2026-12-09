@@ -13,9 +13,23 @@ export const SUFIXOS_HOST_SUPORTADOS = ['.gov.br', '.jus.br', '.leg.br', '.mp.br
  */
 export const obterPadraoOrigem = (url: string): string | null => {
   try {
-    return `${new URL(url).origin}/*`;
+    const origem = new URL(url).origin;
+    return origem === 'null' ? null : `${origem}/*`;
   } catch {
     return null;
+  }
+};
+
+/**
+ * Verifica se a URL da aba pertence à mesma origem configurada para o SEI
+ */
+export const ehAbaDoSei = (urlAba: string, urlControle: string): boolean => {
+  try {
+    const origemAba = new URL(urlAba).origin;
+    const origemControle = new URL(urlControle).origin;
+    return origemAba !== 'null' && origemAba === origemControle;
+  } catch {
+    return false;
   }
 };
 
