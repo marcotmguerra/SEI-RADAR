@@ -1,5 +1,10 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { ehOrigemSuportada, obterPadraoOrigem, solicitarPermissaoParaUrl } from './permissoes';
+import {
+  ehAbaDoSei,
+  ehOrigemSuportada,
+  obterPadraoOrigem,
+  solicitarPermissaoParaUrl,
+} from './permissoes';
 
 describe('ehOrigemSuportada', () => {
   it('aceita domínios institucionais brasileiros que hospedam o SEI', () => {
@@ -53,5 +58,32 @@ describe('solicitarPermissaoParaUrl', () => {
 
     expect(resultado).toBe(true);
     expect(request).toHaveBeenCalledWith({ origins: ['https://www.sei.mg.gov.br/*'] });
+  });
+});
+
+describe('ehAbaDoSei', () => {
+  const urlControle = 'https://www.sei.mg.gov.br/sei/controlador.php?acao=procedimento_controlar';
+
+  it('retorna true quando a aba tem a mesma origem da URL configurada', () => {
+    expect(
+      ehAbaDoSei('https://www.sei.mg.gov.br/sei/controlador.php?acao=procedimento_trabalhar', urlControle)
+    ).toBe(true);
+    expect(ehAbaDoSei('https://www.sei.mg.gov.br/outra-rota', urlControle)).toBe(true);
+  });
+
+  it('retorna false para outro domínio mesmo contendo "sei" no caminho ou na busca', () => {
+    expect(ehAbaDoSei('https://www.google.com/search?q=sei', urlControle)).toBe(false);
+    expect(ehAbaDoSei('https://seiko.com.br/relogios', urlControle)).toBe(false);
+  });
+
+  it('retorna false para subdomínio diferente', () => {
+    expect(ehAbaDoSei('https://outro.mg.gov.br/sei/controlador.php', urlControle)).toBe(false);
+    expect(ehAbaDoSei('https://sei.mg.gov.br/sei/controlador.php', urlControle)).toBe(false);
+  });
+
+  it('retorna false quando alguma das URLs é inválida', () => {
+    expect(ehAbaDoSei('não é uma url', urlControle)).toBe(false);
+    expect(ehAbaDoSei('https://www.sei.mg.gov.br/sei', 'url-invalida')).toBe(false);
+    expect(ehAbaDoSei('', urlControle)).toBe(false);
   });
 });

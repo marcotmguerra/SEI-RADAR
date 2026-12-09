@@ -102,6 +102,11 @@ declare namespace chrome {
       addListener(callback: (notificationId: string) => void): void;
       removeListener(callback: (...args: any[]) => void): void;
     };
+
+    export const onClosed: {
+      addListener(callback: (notificationId: string, byUser: boolean) => void): void;
+      removeListener(callback: (...args: any[]) => void): void;
+    };
   }
 
   export namespace permissions {

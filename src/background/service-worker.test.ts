@@ -457,3 +457,146 @@ describe('aviso de sessão finalizada', () => {
     expect(criarNotificacao).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('filtragem de abas e persistência de links de notificação', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    delete (globalThis as any).chrome;
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('consulta chrome.tabs.query apenas pela origem configurada e ignora abas fora dela', async () => {
+    await salvarConfiguracao({
+      urlControle: 'https://www.sei.mg.gov.br/sei/controlador.php?acao=procedimento_controlar',
+      escopoRadar: 'unidade',
+    });
+
+    const query = vi.fn().mockResolvedValue([
+      { id: 1, url: 'https://www.google.com/search?q=sei' },
+      { id: 2, url: 'https://outro.mg.gov.br/sei/controlador.php' },
+    ]);
+    const sendMessage = vi.fn();
+
+    (globalThis as any).chrome = {
+      tabs: { query, sendMessage },
+      permissions: { contains: vi.fn().mockResolvedValue(false) },
+    };
+
+    const resultado = await executarVerificacaoSei();
+
+    expect(query).toHaveBeenCalledWith({ url: 'https://www.sei.mg.gov.br/*' });
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(resultado.semPermissao).toBe(true);
+  });
+
+  it('abre o link exato do processo ao clicar na notificação mesmo após recarregar o service worker', async () => {
+    const sessao = new Map<string, any>();
+    let listenerClique: ((id: string) => Promise<void> | void) | undefined;
+    let listenerFechar: ((id: string) => Promise<void> | void) | undefined;
+    const tabsCreate = vi.fn().mockResolvedValue({});
+
+    const montarChrome = () => ({
+      storage: {
+        session: {
+          get: async (chave: string) => ({ [chave]: sessao.get(chave) }),
+          set: async (itens: Record<string, any>) => {
+            for (const [k, v] of Object.entries(itens)) sessao.set(k, v);
+          },
+        },
+      },
+      tabs: {
+        query: vi.fn().mockResolvedValue([]),
+        create: tabsCreate,
+      },
+      permissions: { contains: vi.fn().mockResolvedValue(true) },
+      notifications: {
+        create: criarNotificacao,
+        onClicked: {
+          addListener: (cb: (id: string) => Promise<void> | void) => {
+            listenerClique = cb;
+          },
+        },
+        onClosed: {
+          addListener: (cb: (id: string) => Promise<void> | void) => {
+            listenerFechar = cb;
+          },
+        },
+      },
+      action: {
+        setBadgeText: vi.fn().mockResolvedValue(undefined),
+        setBadgeBackgroundColor: vi.fn().mockResolvedValue(undefined),
+      },
+      offscreen: {
+        Reason: { AUDIO_PLAYBACK: 'AUDIO_PLAYBACK', DOM_PARSER: 'DOM_PARSER' },
+        hasDocument: vi.fn().mockResolvedValue(true),
+        createDocument: vi.fn().mockResolvedValue(undefined),
+      },
+      alarms: {
+        clear: vi.fn().mockResolvedValue(true),
+        create: vi.fn(),
+        onAlarm: { addListener: vi.fn() },
+      },
+      runtime: {
+        getURL: (caminho: string) => caminho,
+        onInstalled: { addListener: vi.fn() },
+        onMessage: { addListener: vi.fn() },
+        sendMessage: vi.fn().mockImplementation(async (mensagem: any) => {
+          if (mensagem?.tipo === 'PARSEAR_HTML_SEI') {
+            return {
+              processos: parseProcessosHtml(mensagem.html, mensagem.urlBase),
+              usuarioLogado: extrairUsuarioLogado(mensagem.html),
+              marcadoresDisponiveis: extrairTodosMarcadoresDaPagina(mensagem.html),
+            };
+          }
+          return undefined;
+        }),
+      },
+    });
+
+    vi.resetModules();
+    (globalThis as any).chrome = montarChrome();
+    criarNotificacao.mockClear();
+
+    await salvarConfiguracao({
+      escopoRadar: 'unidade',
+      primeiraCargaRealizada: true,
+      somAtivo: false,
+    });
+    await salvarProcessos([
+      {
+        numero: '9999.01.000001/2026-01',
+        assunto: 'Processo existente',
+        link: 'https://www.sei.mg.gov.br/sei/controlador.php?acao=procedimento_trabalhar&id_procedimento=999',
+        detectadoEm: new Date().toISOString(),
+        lido: true,
+      },
+    ]);
+
+    const sw1 = await import('./service-worker');
+    mockFetchOk(HTML_PROCESSOS);
+    await sw1.executarVerificacaoSei();
+
+    expect(criarNotificacao).toHaveBeenCalledTimes(1);
+    const idNotificacao = criarNotificacao.mock.calls[0]?.[0] as string;
+
+    // Simula encerramento e reinício do service worker
+    vi.resetModules();
+    (globalThis as any).chrome = montarChrome();
+    await import('./service-worker');
+
+    expect(listenerClique).toBeDefined();
+    await listenerClique!(idNotificacao);
+
+    expect(tabsCreate).toHaveBeenCalledWith({
+      url: 'https://www.sei.mg.gov.br/sei/controlador.php?acao=procedimento_trabalhar&id_procedimento=1001',
+    });
+
+    // Segundo clique ou onClosed após remoção não encontra mais o link salvo
+    await listenerFechar!(idNotificacao);
+    expect(sessao.get('sei_links_notificacoes')[idNotificacao]).toBeUndefined();
+  });
+});

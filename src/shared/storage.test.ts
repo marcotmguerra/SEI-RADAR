@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
   obterConfiguracao,
   salvarConfiguracao,
@@ -20,6 +20,9 @@ import {
   obterUltimoAlertaDesconexao,
   salvarUltimoAlertaDesconexao,
   limparUltimoAlertaDesconexao,
+  salvarLinkNotificacao,
+  obterLinkNotificacao,
+  removerLinkNotificacao,
   VALIDADE_ANDAMENTO_MS,
   VALIDADE_ERRO_MS,
 } from './storage';
@@ -318,5 +321,65 @@ describe('aviso de sessão finalizada', () => {
   it('ignora um registro corrompido em vez de tratá-lo como aviso recente', async () => {
     localStorage.setItem('sei_monitor_alerta_desconexao', JSON.stringify({ status: 'erro' }));
     expect(await obterUltimoAlertaDesconexao()).toBeNull();
+  });
+});
+
+describe('links de notificações na sessão', () => {
+  afterEach(() => {
+    delete (globalThis as any).chrome;
+  });
+
+  it('salva, obtém e remove link usando fallback em memória quando chrome.storage.session não existe', async () => {
+    delete (globalThis as any).chrome;
+
+    await salvarLinkNotificacao('notif-1', 'https://sei.mg.gov.br/p1');
+    expect(await obterLinkNotificacao('notif-1')).toBe('https://sei.mg.gov.br/p1');
+
+    await removerLinkNotificacao('notif-1');
+    expect(await obterLinkNotificacao('notif-1')).toBeUndefined();
+  });
+
+  it('persiste e remove via chrome.storage.session quando disponível', async () => {
+    const sessao = new Map<string, any>();
+    (globalThis as any).chrome = {
+      storage: {
+        session: {
+          get: async (chave: string) => ({ [chave]: sessao.get(chave) }),
+          set: async (itens: Record<string, any>) => {
+            for (const [k, v] of Object.entries(itens)) sessao.set(k, v);
+          },
+        },
+      },
+    };
+
+    await salvarLinkNotificacao('notif-sessao', 'https://sei.mg.gov.br/p2');
+    expect(await obterLinkNotificacao('notif-sessao')).toBe('https://sei.mg.gov.br/p2');
+
+    await removerLinkNotificacao('notif-sessao');
+    expect(await obterLinkNotificacao('notif-sessao')).toBeUndefined();
+  });
+
+  it('mantém no máximo 50 entradas descartando as mais antigas', async () => {
+    const sessao = new Map<string, any>();
+    (globalThis as any).chrome = {
+      storage: {
+        session: {
+          get: async (chave: string) => ({ [chave]: sessao.get(chave) }),
+          set: async (itens: Record<string, any>) => {
+            for (const [k, v] of Object.entries(itens)) sessao.set(k, v);
+          },
+        },
+      },
+    };
+
+    for (let i = 1; i <= 55; i++) {
+      await salvarLinkNotificacao(`notif-${i}`, `https://sei.mg.gov.br/p-${i}`);
+    }
+
+    expect(await obterLinkNotificacao('notif-1')).toBeUndefined();
+    expect(await obterLinkNotificacao('notif-5')).toBeUndefined();
+    expect(await obterLinkNotificacao('notif-6')).toBe('https://sei.mg.gov.br/p-6');
+    expect(await obterLinkNotificacao('notif-55')).toBe('https://sei.mg.gov.br/p-55');
+    expect(Object.keys(sessao.get('sei_links_notificacoes'))).toHaveLength(50);
   });
 });

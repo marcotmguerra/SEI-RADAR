@@ -11,12 +11,15 @@ import {
   salvarMarcadoresDisponiveis,
   salvarAndamentos,
   limparAndamentos,
+  salvarLinkNotificacao,
+  obterLinkNotificacao,
+  removerLinkNotificacao,
 } from '../shared/storage';
 import {
   processoPertenceAoRadar,
   filtrarProcessosPorRadar,
 } from '../shared/radar';
-import { possuiPermissaoParaUrl } from '../shared/permissoes';
+import { ehAbaDoSei, obterPadraoOrigem, possuiPermissaoParaUrl } from '../shared/permissoes';
 import { ehTelaDeLogin } from '../shared/sei-parser';
 import {
   descreverFalhaAndamento,
@@ -45,9 +48,6 @@ import type {
 type AnaliseAndamentoRemota = AnaliseAndamento & { truncado: boolean };
 
 const NOME_ALARME = 'sei_alarme_verificacao';
-
-// Mapa em memória de notificações para URLs de destino
-const linksNotificacoes = new Map<string, string>();
 
 /** Segunda barreira contra repetição, além da checagem de transição de status */
 const COOLDOWN_ALERTA_DESCONEXAO_MS = 30 * 60 * 1000;
@@ -183,7 +183,7 @@ const notificarDesconexaoOuInstabilidade = async (
   await salvarUltimoAlertaDesconexao(novoStatus, agora);
 
   const idNotificacao = `sei_alerta_status_${novoStatus}_${agora}`;
-  linksNotificacoes.set(idNotificacao, config.urlControle);
+  await salvarLinkNotificacao(idNotificacao, config.urlControle);
 
   const titulo =
     novoStatus === 'desconectado'
@@ -256,7 +256,7 @@ const notificarNovoProcesso = async (processo: ProcessoSei, somAtivo: boolean) =
   if (typeof chrome === 'undefined' || !chrome.notifications) return;
 
   const idNotificacao = `sei_proc_${processo.numero}_${Date.now()}`;
-  linksNotificacoes.set(idNotificacao, processo.link);
+  await salvarLinkNotificacao(idNotificacao, processo.link);
 
   const tags: string[] = [];
   if (processo.atribuidoPara) {
@@ -325,7 +325,7 @@ const notificarMarcadorAtualizado = async (
   if (typeof chrome === 'undefined' || !chrome.notifications) return;
 
   const idNotificacao = `sei_marcador_${processo.numero}_${Date.now()}`;
-  linksNotificacoes.set(idNotificacao, processo.link);
+  await salvarLinkNotificacao(idNotificacao, processo.link);
 
   const nomes = marcadoresAlterados.map((m) => m.nome).join(', ');
   const mensagem = processo.assunto ? `🏷️ ${nomes}\n${processo.assunto}` : `🏷️ ${nomes}`;
@@ -545,6 +545,18 @@ const processarNovosProcessos = (
 ): Promise<{ novos: number; total: number }> => emSerie(() => processarColeta(processosColetados));
 
 /**
+ * Lista apenas abas abertas pertencentes à origem do SEI configurado
+ */
+const listarAbasDoSei = async (urlControle: string): Promise<chrome.tabs.Tab[]> => {
+  if (typeof chrome === 'undefined' || !chrome.tabs) return [];
+  const padraoOrigem = obterPadraoOrigem(urlControle);
+  if (!padraoOrigem) return [];
+
+  const abas = await chrome.tabs.query({ url: padraoOrigem });
+  return abas.filter((aba) => Boolean(aba.id && aba.url && ehAbaDoSei(aba.url, urlControle)));
+};
+
+/**
  * Executa a checagem no SEI:
  * 1. Primeiro tenta comunicar com abas abertas do SEI.
  * 2. Caso não haja abas abertas, faz fetch direto com credenciais de sessão.
@@ -556,10 +568,7 @@ export const executarVerificacaoSei = async (): Promise<ResultadoVerificacaoSei>
   let existeAbaSei = false;
   if (typeof chrome !== 'undefined' && chrome.tabs) {
     try {
-      const abas = await chrome.tabs.query({});
-      const abasSei = abas.filter(
-        (a) => a.id && a.url && (a.url.includes('sei') || a.url.includes('controlador.php'))
-      );
+      const abasSei = await listarAbasDoSei(config.urlControle);
       existeAbaSei = abasSei.length > 0;
 
       for (const aba of abasSei) {
@@ -728,10 +737,7 @@ export const buscarAndamentos = async (
   // 1. Tenta via aba aberta do SEI
   if (typeof chrome !== 'undefined' && chrome.tabs) {
     try {
-      const abas = await chrome.tabs.query({});
-      const abasSei = abas.filter(
-        (a) => a.id && a.url && (a.url.includes('sei') || a.url.includes('controlador.php'))
-      );
+      const abasSei = await listarAbasDoSei(config.urlControle);
 
       for (const aba of abasSei) {
         if (!aba.id) continue;
@@ -884,8 +890,8 @@ const abrirOuFocarAbaSei = async (urlDestino?: string) => {
 
   if (typeof chrome === 'undefined' || !chrome.tabs) return;
 
-  const abas = await chrome.tabs.query({});
-  const abaSei = abas.find((aba) => aba.url && (aba.url.includes('sei') || aba.url.includes('controlador.php')));
+  const abasSei = await listarAbasDoSei(config.urlControle);
+  const abaSei = abasSei[0];
 
   if (abaSei && abaSei.id) {
     if (urlDestino && abaSei.url !== urlDestino) {
@@ -930,13 +936,17 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
   });
 
   chrome.notifications?.onClicked?.addListener(async (notificationId) => {
-    const link = linksNotificacoes.get(notificationId);
+    const link = await obterLinkNotificacao(notificationId);
     if (link) {
       await abrirOuFocarAbaSei(link);
-      linksNotificacoes.delete(notificationId);
+      await removerLinkNotificacao(notificationId);
     } else {
       await abrirOuFocarAbaSei();
     }
+  });
+
+  chrome.notifications?.onClosed?.addListener(async (notificationId) => {
+    await removerLinkNotificacao(notificationId);
   });
 
   chrome.runtime.onMessage?.addListener((mensagem: MensagemRuntime, _sender, sendResponse) => {
