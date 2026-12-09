@@ -107,3 +107,7 @@ npm run dev
 - Nenhuma permissão de acesso a sites é concedida na instalação. O acesso a um domínio do SEI só é pedido em tempo de execução, restrito àquele domínio específico dentro de uma lista de domínios institucionais brasileiros, e apenas se você optar por usar a verificação em segundo plano (veja a seção acima).
 - Consulte a [Política de Privacidade completa](./docs/index.html) para detalhes sobre dados coletados, permissões utilizadas e seus direitos.
   Assim que publicada via GitHub Pages (apontando para a pasta `/docs`) ou Cloudflare Pages, a página fica disponível como um link público independente do código-fonte.
+
+## Licença
+
+MIT. Veja [LICENSE](LICENSE).
